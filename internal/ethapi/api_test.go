@@ -1356,6 +1356,23 @@ func TestCall(t *testing.T) {
 			},
 			want: "0x000000000000000000000000000000000000000000000000000000000000000c",
 		},
+		// A basefee override close to 2^256 makes the sum of the tip and the
+		// basefee wrap around. The call must still be rejected for not covering
+		// the basefee, instead of being executed with a zeroed out basefee.
+		{
+			name:        "basefee-override-overflow",
+			blockNumber: rpc.LatestBlockNumber,
+			call: TransactionArgs{
+				From:                 &accounts[0].addr,
+				To:                   &accounts[1].addr,
+				MaxFeePerGas:         (*hexutil.Big)(big.NewInt(params.GWei)),
+				MaxPriorityFeePerGas: (*hexutil.Big)(big.NewInt(1)),
+			},
+			blockOverrides: override.BlockOverrides{
+				BaseFeePerGas: (*hexutil.Big)(new(big.Int).Sub(new(big.Int).Lsh(common.Big1, 256), common.Big1)),
+			},
+			expectErr: core.ErrFeeCapTooLow,
+		},
 	}
 	for _, tc := range testSuite {
 		result, err := api.Call(context.Background(), tc.call, &rpc.BlockNumberOrHash{BlockNumber: &tc.blockNumber}, &tc.overrides, &tc.blockOverrides)
