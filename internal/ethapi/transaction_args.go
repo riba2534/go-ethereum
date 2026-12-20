@@ -503,8 +503,11 @@ func (args *TransactionArgs) ToMessage(baseFee *big.Int, skipNonceCheck bool) *c
 			// Backfill the legacy gasPrice for EVM execution, unless we're all zeroes
 			gasPrice = uint256.NewInt(0)
 			if gasFeeCap.BitLen() > 0 || gasTipCap.BitLen() > 0 {
-				gasPrice = gasPrice.Add(gasTipCap, uint256.MustFromBig(baseFee))
-				if gasPrice.Cmp(gasFeeCap) > 0 {
+				// The basefee can be overridden to an arbitrary 256 bit value, so the
+				// sum may wrap around. An overflowing sum is larger than any possible
+				// fee cap, hence the fee cap is the effective price in that case.
+				_, overflow := gasPrice.AddOverflow(gasTipCap, uint256.MustFromBig(baseFee))
+				if overflow || gasPrice.Cmp(gasFeeCap) > 0 {
 					gasPrice = gasFeeCap
 				}
 			}
