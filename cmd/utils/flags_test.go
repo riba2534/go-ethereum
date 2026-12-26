@@ -160,7 +160,7 @@ func newTestContext(t *testing.T, args []string, flags ...cli.Flag) *cli.Context
 
 	set := flag.NewFlagSet("test", flag.ContinueOnError)
 	for _, f := range flags {
-		if err := f.Apply(set); err != nil {
+		if err := copyFlag(f).Apply(set); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -168,4 +168,17 @@ func newTestContext(t *testing.T, args []string, flags ...cli.Flag) *cli.Context
 		t.Fatal(err)
 	}
 	return cli.NewContext(nil, set, nil)
+}
+
+// copyFlag returns a shallow copy of the given flag definition. Flag definitions
+// are package-level globals and Apply mutates its receiver, so parallel tests
+// must apply copies instead of the shared originals.
+func copyFlag(f cli.Flag) cli.Flag {
+	v := reflect.ValueOf(f)
+	if v.Kind() != reflect.Pointer || v.IsNil() {
+		return f
+	}
+	cp := reflect.New(v.Type().Elem())
+	cp.Elem().Set(v.Elem())
+	return cp.Interface().(cli.Flag)
 }
