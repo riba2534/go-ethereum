@@ -25,6 +25,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ethereum/go-ethereum"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/consensus/ethash"
 	"github.com/ethereum/go-ethereum/core"
@@ -429,9 +430,10 @@ func TestInvalidLogFilterCreation(t *testing.T) {
 	t.Parallel()
 
 	var (
-		db     = rawdb.NewMemoryDatabase()
-		_, sys = newTestFilterSystem(db, Config{LogQueryLimit: 1000})
-		api    = NewFilterAPI(sys)
+		db        = rawdb.NewMemoryDatabase()
+		_, sys    = newTestFilterSystem(db, Config{LogQueryLimit: 1000})
+		api       = NewFilterAPI(sys)
+		blockHash = common.HexToHash("0xaa")
 	)
 
 	// different situations where log filter creation should fail.
@@ -442,6 +444,8 @@ func TestInvalidLogFilterCreation(t *testing.T) {
 		2: {FromBlock: big.NewInt(rpc.LatestBlockNumber.Int64()), ToBlock: big.NewInt(100)},
 		3: {Topics: [][]common.Hash{{}, {}, {}, {}, {}}},
 		4: {Addresses: make([]common.Address, api.logQueryLimit+1)},
+		5: {BlockHash: &blockHash, FromBlock: big.NewInt(100)},
+		6: {BlockHash: &blockHash, ToBlock: big.NewInt(100)},
 	}
 
 	for i, test := range testCases {
@@ -722,6 +726,87 @@ func TestLogFilter(t *testing.T) {
 			}
 		}
 	}
+}
+
+// TestBlockHashLiveFilter tests that a filter installed with a blockHash
+// criterion only reports the logs of that block when polled via
+// eth_getFilterChanges.
+func TestBlockHashLiveFilter(t *testing.T) {
+	t.Parallel()
+
+	var (
+		db           = rawdb.NewMemoryDatabase()
+		backend, sys = newTestFilterSystem(db, Config{})
+		api          = NewFilterAPI(sys)
+		wanted       = common.HexToHash("0xaa")
+		logs         = []*types.Log{
+			{BlockNumber: 1, BlockHash: wanted},
+			{BlockNumber: 2, BlockHash: common.HexToHash("0xbb")},
+		}
+	)
+	id, err := api.NewFilter(FilterCriteria{BlockHash: &wanted})
+	if err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(time.Second)
+	backend.logsFeed.Send(logs)
+	time.Sleep(500 * time.Millisecond)
+	res, err := api.GetFilterChanges(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := res.([]*types.Log)
+	if len(got) != 1 {
+		t.Fatalf("want 1 log from block 0xaa, got %d", len(got))
+	}
+	if got[0].BlockHash != wanted {
+		t.Fatalf("want log from block %x, got %x", wanted, got[0].BlockHash)
+	}
+}
+
+// TestBlockHashLogSubscription tests that a logs subscription created with a
+// blockHash criterion only receives the logs of that block, both for newly
+// added and for removed (chain reorg) logs.
+func TestBlockHashLogSubscription(t *testing.T) {
+	t.Parallel()
+
+	var (
+		db           = rawdb.NewMemoryDatabase()
+		backend, sys = newTestFilterSystem(db, Config{})
+		api          = NewFilterAPI(sys)
+		wanted       = common.HexToHash("0xaa")
+		logs         = []*types.Log{
+			{BlockNumber: 1, BlockHash: wanted},
+			{BlockNumber: 2, BlockHash: common.HexToHash("0xbb")},
+		}
+		ch = make(chan []*types.Log)
+	)
+	sub, err := api.events.SubscribeLogs(ethereum.FilterQuery{BlockHash: &wanted}, ch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sub.Unsubscribe()
+
+	expect := func(removed bool) {
+		t.Helper()
+		select {
+		case got := <-ch:
+			if len(got) != 1 {
+				t.Fatalf("removed %v: want 1 log from block 0xaa, got %d", removed, len(got))
+			}
+			if got[0].BlockHash != wanted {
+				t.Fatalf("removed %v: want log from block %x, got %x", removed, wanted, got[0].BlockHash)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("removed %v: timeout waiting for logs", removed)
+		}
+	}
+
+	time.Sleep(time.Second)
+	backend.logsFeed.Send(logs)
+	expect(false)
+	backend.rmLogsFeed.Send(core.RemovedLogsEvent{Logs: logs})
+	expect(true)
 }
 
 // TestPendingTxFilterDeadlock tests if the event loop hangs when pending
